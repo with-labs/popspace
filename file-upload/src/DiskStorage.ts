@@ -39,7 +39,45 @@ export class DiskStorage implements Storage {
       baseUrlAsUrl.pathname && pathname.startsWith(baseUrlAsUrl.pathname)
         ? pathname.slice(baseUrlAsUrl.pathname.length)
         : pathname;
-    const filePath = `${this.directory}/${pathWithoutBase}`;
-    await fs.promises.unlink(filePath);
+    // URLs are built from the raw file name, and the URL parser percent-encodes
+    // only the characters a URL path can't hold (spaces, quotes, non-ASCII...), so
+    // decoding exactly those gives the name on disk. Only delete inside the
+    // storage directory, whatever the file name decodes to.
+    const root = path.resolve(this.directory);
+    const candidates = [pathWithoutBase, undoUrlPathEncoding(pathWithoutBase)]
+      .map((candidate) => path.resolve(root, `.${path.posix.sep}${candidate}`))
+      .filter((candidate) => candidate.startsWith(root + path.sep));
+    for (const candidate of candidates) {
+      if (await fs.promises.stat(candidate).catch(() => null)) {
+        await fs.promises.unlink(candidate);
+        return;
+      }
+    }
+    const error = new Error(`File not found: ${pathWithoutBase}`) as NodeJS.ErrnoException;
+    error.code = 'ENOENT';
+    throw error;
   };
+}
+
+// ASCII characters the WHATWG URL parser percent-encodes in a path; it also
+// encodes every non-ASCII character as its UTF-8 bytes
+const URL_PATH_ENCODED_ASCII = /^[\u0000- "#<>?`{}\u007f]$/;
+
+/**
+ * Reverses the URL parser's path encoding: decodes what it encodes and keeps
+ * every other %XX sequence exactly as written, since it was in the file name.
+ */
+function undoUrlPathEncoding(value: string) {
+  return value.replace(/(?:%[89a-f][0-9a-f])+|%[0-7][0-9a-f]/gi, (match) => {
+    if (/^%[0-7]/.test(match)) {
+      const char = String.fromCharCode(parseInt(match.slice(1), 16));
+      return URL_PATH_ENCODED_ASCII.test(char) ? char : match;
+    }
+    // a run of UTF-8 bytes: a non-ASCII character the parser encoded
+    try {
+      return decodeURIComponent(match);
+    } catch (e) {
+      return match;
+    }
+  });
 }

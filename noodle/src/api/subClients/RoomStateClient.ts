@@ -1,6 +1,8 @@
 import { Analytics } from '@analytics/Analytics';
 import { EventNames } from '@analytics/constants';
 import { ApiCoreClient } from '@api/ApiCoreClient';
+import { WallpaperFit } from '@api/roomState/types/common';
+import { WallpaperSizeName } from '@constants/wallpaperFit';
 import { IncomingRoomStateUpdatedMessage } from '@api/roomState/types/socketProtocol';
 
 import { ApiSubClient } from './ApiSubClient';
@@ -33,6 +35,25 @@ export class RoomStateClient extends ApiSubClient {
     });
     Analytics.trackEvent(isAudioGlobal ? EventNames.ENABLED_GLOBAL_AUDIO : EventNames.DISABLED_GLOBAL_AUDIO, null, {
       roomId: this.core.roomStateStore.getState().id,
+    });
+  };
+
+  setWallpaperFit = (wallpaperFit: WallpaperFit) => {
+    // wallpaperRepeats is kept in sync for clients that don't know wallpaperFit yet
+    this.core.cacheApi.updateRoomState({ wallpaperFit, wallpaperRepeats: wallpaperFit === 'tile' });
+    this.core.socket.send({
+      kind: 'updateRoomState',
+      // retrieve the full state for sending to the socket
+      payload: this.core.roomStateStore.getState().state,
+    });
+  };
+
+  setWallpaperSize = (wallpaperSize: WallpaperSizeName) => {
+    this.core.cacheApi.updateRoomState({ wallpaperSize });
+    this.core.socket.send({
+      kind: 'updateRoomState',
+      // retrieve the full state for sending to the socket
+      payload: this.core.roomStateStore.getState().state,
     });
   };
 

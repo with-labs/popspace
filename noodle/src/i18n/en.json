@@ -639,9 +639,50 @@
         "audioHeading": "Define how far sound travels in a room",
         "audioExplanation": "This setting affects all participants and media sources in the meeting, and it's remembered between sessions.",
         "wallpapers": {
-          "positionLabel": "Wallpaper position",
+          "positionLabel": "Wallpaper scaling",
           "centered": "Centered",
           "tiled": "Tiled",
+          "uploadLabel": "Upload your own",
+          "uploadHint": "JPG, PNG or WebP, up to 30 MB. Photos of 5000 px or wider look sharpest.",
+          "previewTitle": "Preview",
+          "previewLabel": "Preview of the wallpaper on the room",
+          "imageSize": "Image {{width}} × {{height}} px, wallpaper area {{canvas}} × {{canvas}} px",
+          "lowResolution": "This image is enlarged {{factor}}× to cover the wallpaper area, so it may look soft. Choose a smaller area size or upload a larger image.",
+          "sizeLabel": "Area size",
+          "sizeTitle": "{{name}}: {{size}} × {{size}} px in the middle of the room",
+          "sizes": {
+            "small": { "short": "S", "name": "Small" },
+            "medium": { "short": "M", "name": "Medium" },
+            "large": { "short": "L", "name": "Large" },
+            "xlarge": { "short": "XL", "name": "Extra large" }
+          },
+          "errors": {
+            "type": "Wallpapers must be JPG, PNG or WebP images.",
+            "size": "That image is larger than 30 MB. Please choose a smaller file.",
+            "unreadable": "That image couldn't be read. It may be damaged or in an unsupported format."
+          },
+          "fits": {
+            "fill": {
+              "label": "Fill",
+              "description": "Scales the image to cover the wallpaper area in the middle of the room. Edges may be cropped."
+            },
+            "fit": {
+              "label": "Fit",
+              "description": "Scales the whole image into the wallpaper area. The space around it uses the image's main color."
+            },
+            "stretch": {
+              "label": "Stretch",
+              "description": "Stretches the image to the square wallpaper area. Non-square images look distorted."
+            },
+            "center": {
+              "label": "Center",
+              "description": "Shows the image at its original size in the middle of the room."
+            },
+            "tile": {
+              "label": "Tile",
+              "description": "Repeats the image at its original size across the room."
+            }
+          },
           "categories": {
             "todoBoards": "To-do Boards",
             "calendars": "Calendars",

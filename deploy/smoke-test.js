@@ -13,6 +13,7 @@
   and the API, hermes and unicorn are reached under /api, /hermes, /unicorn.
 */
 const path = require('path')
+const zlib = require('zlib')
 const { createRequire } = require('module')
 
 // ws and ShareDB come from unicorn's dependencies
@@ -113,6 +114,89 @@ const hermesCreateNotepad = (token, roomRoute) => new Promise((resolve, reject) 
     }
   })
 })
+
+// joins the room over hermes and runs fn(send, authResponse) on the open socket
+const hermesSession = (token, roomRoute, fn) => new Promise((resolve, reject) => {
+  const socket = new WebSocket(urls.hermes)
+  let nextId = 0
+  const pending = new Map()
+  const send = (kind, payload) => withTimeout(new Promise((res) => {
+    const id = `smoke_${nextId++}`
+    pending.set(id, res)
+    socket.send(JSON.stringify({ id, kind, payload }))
+  }), `hermes ${kind}`)
+  socket.on('error', reject)
+  socket.on('message', async (raw) => {
+    const message = JSON.parse(raw.toString())
+    if (message.kind === 'system' && message.payload && message.payload.socketReady) {
+      try {
+        const auth = await send('auth', { token, roomRoute })
+        assert(auth.kind !== 'error', `hermes auth failed: ${JSON.stringify(auth.payload)}`)
+        resolve(await fn(send, auth))
+      } catch (error) {
+        reject(error)
+      } finally {
+        socket.close()
+      }
+    } else if (message.requestId && pending.has(message.requestId)) {
+      pending.get(message.requestId)(message)
+      pending.delete(message.requestId)
+    }
+  })
+})
+
+// a large RGB PNG (a gradient, so it compresses to a small upload) to check that
+// the API handles photo-sized wallpapers
+const crcTable = Array.from({ length: 256 }, (_, n) => {
+  let c = n
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+  return c >>> 0
+})
+const crc32 = (buffer) => {
+  let c = 0xffffffff
+  for (const byte of buffer) c = crcTable[(c ^ byte) & 0xff] ^ (c >>> 8)
+  return (c ^ 0xffffffff) >>> 0
+}
+const pngChunk = (type, data) => {
+  const length = Buffer.alloc(4)
+  length.writeUInt32BE(data.length)
+  const body = Buffer.concat([Buffer.from(type, 'ascii'), data])
+  const crc = Buffer.alloc(4)
+  crc.writeUInt32BE(crc32(body))
+  return Buffer.concat([length, body, crc])
+}
+const makePng = (width, height) => {
+  const header = Buffer.alloc(13)
+  header.writeUInt32BE(width, 0)
+  header.writeUInt32BE(height, 4)
+  header.set([8, 2, 0, 0, 0], 8) // 8-bit RGB, no interlace
+  const rows = Buffer.alloc((width * 3 + 1) * height)
+  for (let y = 0; y < height; y++) {
+    const row = y * (width * 3 + 1)
+    const shade = Math.round((y / height) * 255)
+    for (let x = 0; x < width; x++) rows.set([30, 60 + (shade >> 2), shade], row + 1 + x * 3)
+  }
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk('IHDR', header),
+    pngChunk('IDAT', zlib.deflateSync(rows)),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ])
+}
+const pngSize = (buffer) => ({ width: buffer.readUInt32BE(16), height: buffer.readUInt32BE(20) })
+
+const uploadWallpaper = async (token, body, name, type) => {
+  const form = new FormData()
+  form.append('file', new Blob([body], { type }), name)
+  const res = await withTimeout(fetch(`${urls.api}/upload_wallpaper`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${Buffer.from(token).toString('base64')}` },
+    body: form,
+  }), 'upload_wallpaper')
+  let json = null
+  try { json = await res.json() } catch (e) {}
+  return { status: res.status, json }
+}
 
 // opens a ShareDB connection to unicorn carrying the session cookie
 const unicornDoc = (token, docId) => {
@@ -215,6 +299,68 @@ const main = async () => {
     return `widget ${state.widgetId}`
   })
 
+  console.log('wallpapers')
+  await check('uploads a large photo-sized wallpaper', async () => {
+    const image = makePng(6000, 4000)
+    const res = await uploadWallpaper(state.token, image, 'smoke wallpaper (6000x4000).png', 'image/png')
+    const wallpaper = res.json && res.json.wallpaper
+    assert(wallpaper && wallpaper.url, `upload_wallpaper returned ${res.status}: ${res.json && res.json.message}`)
+    state.wallpaper = wallpaper
+    assert(wallpaper.category === 'userUploads', `category is ${wallpaper.category}`)
+    assert(/^rgb\(\d+, \d+, \d+\)$/.test(wallpaper.dominantColor || ''), `dominant color is ${wallpaper.dominantColor}`)
+    // the canvas shows the original, so it must come back unchanged
+    const original = await http(new URL(wallpaper.url, urls.api).href)
+    assert(original.status === 200 && original.body.equals(image), `original returned ${original.status}`)
+    const thumbnail = await http(new URL(wallpaper.thumbnailUrl, urls.api).href)
+    assert(thumbnail.status === 200, `thumbnail returned ${thumbnail.status}`)
+    const thumbSize = pngSize(thumbnail.body)
+    assert(thumbSize.width <= 200 && thumbSize.height <= 200, `thumbnail is ${thumbSize.width}x${thumbSize.height}`)
+    return `${(image.length / 1024).toFixed(0)} KB, thumbnail ${thumbSize.width}x${thumbSize.height}, color ${wallpaper.dominantColor}`
+  })
+  await check('lists the upload in its owner\'s wallpapers only', async () => {
+    assert(state.wallpaper, 'no wallpaper')
+    const own = await api('/list_wallpapers', state.token)
+    assert(own.json && own.json.wallpapers.some((w) => w.id === state.wallpaper.id), 'missing from the owner\'s list')
+    const other = await api('/list_wallpapers', await newSession())
+    assert(other.json && !other.json.wallpapers.some((w) => w.id === state.wallpaper.id), 'listed for another user')
+  })
+  await check('only the owner can delete a wallpaper, and its file survives others\' attempts', async () => {
+    assert(state.wallpaper, 'no wallpaper')
+    const res = await api('/delete_wallpaper', await newSession(), { wallpaperId: state.wallpaper.id })
+    assert(res.status === 403, `another user's delete returned ${res.status}`)
+    const original = await http(new URL(state.wallpaper.url, urls.api).href)
+    assert(original.status === 200, `the file is gone after a refused delete (${original.status})`)
+    const missing = await api('/delete_wallpaper', state.token, { wallpaperId: 999999999 })
+    assert(missing.status === 404, `deleting a missing wallpaper returned ${missing.status}`)
+  })
+  await check('rejects files that are not JPG, PNG or WebP images', async () => {
+    const text = await uploadWallpaper(state.token, Buffer.from('not an image at all'), 'notes.png', 'image/png')
+    assert(text.status === 400, `a text file disguised as PNG returned ${text.status}`)
+    const gif = await uploadWallpaper(state.token, Buffer.from('GIF89a\x01\x00\x01\x00\x00\x00\x00;'), 'a.gif', 'image/gif')
+    assert(gif.status === 400, `a GIF returned ${gif.status}`)
+    const broken = Buffer.concat([PNG.subarray(0, 40), Buffer.alloc(40)])
+    const damaged = await uploadWallpaper(state.token, broken, 'damaged.png', 'image/png')
+    assert(damaged.status === 400, `a damaged PNG returned ${damaged.status}`)
+    return 'text, GIF and damaged PNG refused'
+  })
+  await check('saves the wallpaper and its scaling for everyone who joins', async () => {
+    assert(state.room && state.wallpaper, 'no room or wallpaper')
+    await withTimeout(hermesSession(state.token, state.room.route, async (send, auth) => {
+      const set = await send('updateWallpaper', { wallpaperId: state.wallpaper.id })
+      assert(set.kind !== 'error', `updateWallpaper failed: ${JSON.stringify(set.payload)}`)
+      const roomState = { ...auth.payload.roomData.state, wallpaperFit: 'fit', wallpaperSize: 'large', wallpaperRepeats: false }
+      const saved = await send('updateRoomState', roomState)
+      assert(saved.kind === 'roomStateUpdated', `updateRoomState returned ${saved.kind}`)
+    }), 'hermes')
+    return withTimeout(hermesSession(state.token, state.room.route, async (_, auth) => {
+      const { state: roomState, wallpaper } = auth.payload.roomData
+      assert(wallpaper && String(wallpaper.id) === String(state.wallpaper.id), 'the room lost its wallpaper')
+      assert(roomState.wallpaperFit === 'fit' && roomState.wallpaperSize === 'large', `saved ${roomState.wallpaperFit} / ${roomState.wallpaperSize}`)
+      assert(roomState.wallpaperRepeats === false, 'the legacy repeat flag changed')
+      return `${roomState.wallpaperFit}, ${roomState.wallpaperSize}`
+    }), 'hermes')
+  })
+
   console.log('unicorn')
   await check('health, no X-Powered-By, image optimizer closed', async () => {
     const res = await http(`${urls.unicorn}/health`)
@@ -274,6 +420,10 @@ const main = async () => {
     if (state.file) {
       const res = await api('/delete_file', state.token, { fileId: state.file.id })
       assert(res.status === 200, `delete_file returned ${res.status}`)
+    }
+    if (state.wallpaper) {
+      const res = await api('/delete_wallpaper', state.token, { wallpaperId: state.wallpaper.id })
+      assert(res.status === 200, `delete_wallpaper returned ${res.status}`)
     }
     if (state.room) {
       const res = await api('/admin/delete_room', state.token, { roomId: state.room.roomId })

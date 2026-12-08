@@ -1,4 +1,5 @@
 import { useRoomStore } from '@api/useRoomStore';
+import { getWallpaperFit, getWallpaperSize } from '@constants/wallpaperFit';
 import { useLocalStorage } from '@hooks/useLocalStorage/useLocalStorage';
 import { makeStyles, Theme } from '@material-ui/core';
 import { CanvasRenderer } from '@providers/canvas/CanvasRenderer';
@@ -66,14 +67,15 @@ export const RoomCanvasRenderer: React.FC<IRoomCanvasRendererProps> = (props) =>
 
   const [savedZoom, setSavedZoom] = useLocalStorage('with_savedZoom', INITIAL_ZOOM);
 
-  const [wallpaperUrl, accentColor, wallpaperFallbackUrl, fallbackColor, wallpaperRepeats] = useRoomStore(
+  const [wallpaperUrl, accentColor, wallpaperFallbackUrl, fallbackColor, wallpaperFit, wallpaperSize] = useRoomStore(
     (room) => [
       room.wallpaper?.url,
       room.wallpaper?.dominantColor,
       room.state.wallpaperUrl,
       room.state.backgroundColor,
-      room.state.wallpaperRepeats,
-    ],
+      getWallpaperFit(room.state),
+      getWallpaperSize(room.state),
+    ] as const,
     shallow
   );
 
@@ -130,7 +132,8 @@ export const RoomCanvasRenderer: React.FC<IRoomCanvasRendererProps> = (props) =>
             <CanvasWallpaper
               imageUrl={wallpaperUrl || wallpaperFallbackUrl}
               color={accentColor || fallbackColor}
-              wallpaperRepeats={wallpaperRepeats}
+              fit={wallpaperFit}
+              size={wallpaperSize}
             />
             {children}
           </CanvasRenderer>

@@ -27,24 +27,39 @@ const metadataStorage = {
   },
 
   /**
-   * @param {string} wallpaperId
+   * @param {string|number} wallpaperId
    */
   deleteFileMetadata: async (wallpaperId, actor) => {
-    const file = await shared.db.prisma.wallpaper.findUnique({ where: { id: (wallpaperId) } })
-    if (file.creatorId !== actor.id) {
-      const err = new Error('Only the creator of a wallpaper can delete it');
-      err.status = 403;
-      throw err;
-    }
-    return shared.db.prisma.wallpaper.delete({ where: { id: (wallpaperId) } })
+    const file = await findOwnWallpaper(wallpaperId, actor)
+    return shared.db.prisma.wallpaper.delete({ where: { id: file.id } })
   },
 
   /**
-   * @param {string} wallpaperId
+   * FileManager.delete reads this before it removes any stored file, so the
+   * owner check happens here: nobody can delete another user's wallpaper files.
+   * @param {string|number} wallpaperId
    */
-  getFileMetadata: (wallpaperId) => {
-    return shared.db.prisma.wallpapers.findUnique({ where: { id: (wallpaperId) } })
+  getFileMetadata: async (wallpaperId, actor) => {
+    const file = await findOwnWallpaper(wallpaperId, actor)
+    // FileManager expects the thumbnail under imageData, so it is deleted too
+    return { ...file, imageData: file.thumbnailUrl ? { thumbnailUrl: file.thumbnailUrl, dominantColor: file.dominantColor } : null }
   }
+}
+
+const httpError = (message, status) => {
+  const err = new Error(message)
+  err.status = status
+  return err
+}
+
+/** The wallpaper with this id, if the actor uploaded it; throws 404 or 403 otherwise. */
+const findOwnWallpaper = async (wallpaperId, actor) => {
+  const id = Number(wallpaperId)
+  if (!Number.isSafeInteger(id)) throw httpError('The wallpaper does not exist', 404)
+  const file = await shared.db.prisma.wallpaper.findUnique({ where: { id } })
+  if (!file) throw httpError('The wallpaper does not exist', 404)
+  if (!actor || file.creatorId !== actor.id) throw httpError('Only the creator of a wallpaper can delete it', 403)
+  return file
 }
 
 const wallpaperManager = new FileManager({

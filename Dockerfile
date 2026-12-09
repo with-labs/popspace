@@ -10,7 +10,6 @@ COPY noodle-shared/package.json ./noodle-shared/package.json
 COPY unicorn/package.json ./unicorn/package.json
 COPY unicorn/component/package.json ./unicorn/component/package.json
 COPY file-upload/package.json ./file-upload/package.json
-COPY .git ./.git
 
 ENV PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true
 ENV CYPRESS_INSTALL_BINARY=0
@@ -25,6 +24,10 @@ COPY noodle-api ./noodle-api
 COPY noodle-shared ./noodle-shared
 COPY unicorn ./unicorn
 COPY file-upload ./file-upload
+# the UI build reads the commit via git-rev-sync (noodle/craco.config.js).
+# Copied after `yarn install` so a new commit doesn't invalidate the
+# multi-GB dependency layer and every deploy reuses it from the build cache.
+COPY .git ./.git
 
 RUN yarn workspace @withso/noodle-shared prisma:generate
 

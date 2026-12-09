@@ -143,6 +143,8 @@ The UI connects to each of these services on the corresponding port for the host
 
 Behind a reverse proxy you can serve everything from one origin on port 443 instead. Build with `REACT_APP_SERVICE_PATHS=true` in `.env` and the UI connects to `/api`, `/hermes` and `/unicorn` on its own origin. `deploy/Caddyfile.example` shows a matching Caddy setup, including LiveKit under `/livekit`. With ufw, copy `deploy/docker-compose.livekit-host.yml` to `docker-compose.override.yml`: Docker-published ports bypass ufw's allow rules and are dropped by its routed-traffic policy, so LiveKit runs on the host network instead. Also set `PUBLIC_URL=https://<your domain>/api`, `TRUST_PROXY=1` and `BIND_ADDRESS=127.0.0.1`.
 
+That override also starts a coturn TURN relay, so users whose network blocks direct media (filtered UDP, strict corporate firewalls, some mobile carriers) can still use audio and video. Set `TURN_DOMAIN`, `TURN_SECRET` and `LIVEKIT_NODE_IP` in `.env`, open 3478/udp, 3478/tcp, 5349/tcp and 49160:49260/udp, and install `deploy/popspace-turn-cert.sh` as a daily root cron job that hands the proxy's TLS cert to coturn. To update a running server, `sh deploy/deploy.sh` backs up `/data`, pulls, rebuilds while the old container keeps serving, swaps it, and prunes the old image and stale build cache.
+
 If you would like to modify how the app tries to connect to services, the relevant file is `noodle/src/api/services.ts`.
 
 # Optional configuration

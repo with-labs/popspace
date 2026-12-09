@@ -1,9 +1,94 @@
-# Production override: run LiveKit on the host network so its media ports are
-# governed by the host firewall (ufw) and skip Docker's NAT, as LiveKit
-# recommends. Signaling is bound to localhost for the reverse proxy.
+# Production override for a server behind ufw with a reverse proxy.
 #   cp deploy/docker-compose.livekit-host.yml docker-compose.override.yml
+#
+# - LiveKit runs on the host network so its media ports are governed by the
+#   host firewall (ufw) and skip Docker's NAT, as LiveKit recommends.
+#   Signaling is bound to localhost for the reverse proxy.
+# - coturn relays audio/video for users whose network blocks direct media
+#   (UDP filtered, strict corporate firewalls, some mobile carriers). LiveKit
+#   hands every client short-lived TURN credentials derived from TURN_SECRET,
+#   so no TURN password ever reaches the browser config.
+#
+# Needs in .env: LIVEKIT_NODE_IP (public IPv4), TURN_DOMAIN (a hostname that
+# points at LIVEKIT_NODE_IP and has a TLS cert) and TURN_SECRET
+# (`openssl rand -hex 32`). The cert and key are read from TURN_CERT_DIR as
+# turn.crt / turn.key, see deploy/popspace-turn-cert.sh.
+# Firewall: 3478/udp, 3478/tcp, 5349/tcp and 49160:49260/udp, in addition to
+# LiveKit's 7881/tcp and 7882/udp.
 services:
   livekit:
+    image: livekit/livekit-server:v1.13.11
     network_mode: host
-    command: --bind 127.0.0.1 --node-ip ${LIVEKIT_NODE_IP:-127.0.0.1}
+    command: --bind 127.0.0.1 --node-ip ${LIVEKIT_NODE_IP:?set LIVEKIT_NODE_IP in .env}
     ports: !reset []
+    environment:
+      LIVEKIT_CONFIG: |
+        port: 7880
+        rtc:
+          tcp_port: 7881
+          udp_port: 7882
+          use_external_ip: false
+          turn_servers:
+            - host: ${TURN_DOMAIN:?set TURN_DOMAIN in .env}
+              port: 3478
+              protocol: udp
+              secret: ${TURN_SECRET:?set TURN_SECRET in .env}
+              ttl: 86400
+            - host: ${TURN_DOMAIN}
+              port: 3478
+              protocol: tcp
+              secret: ${TURN_SECRET}
+              ttl: 86400
+            - host: ${TURN_DOMAIN}
+              port: 5349
+              protocol: tls
+              secret: ${TURN_SECRET}
+              ttl: 86400
+        keys:
+          ${LIVEKIT_API_KEY:-devkey}: ${LIVEKIT_SECRET_KEY:-secret}
+    restart: unless-stopped
+
+  coturn:
+    image: coturn/coturn:4.19.2
+    profiles: ["livekit"]
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - ${TURN_CERT_DIR:-/srv/apps/popspace-turn/certs}:/certs:ro
+    command:
+      - -n
+      - --log-file=stdout
+      - --simple-log
+      - --listening-ip=${LIVEKIT_NODE_IP}
+      - --relay-ip=${LIVEKIT_NODE_IP}
+      - --external-ip=${LIVEKIT_NODE_IP}
+      - --listening-port=3478
+      - --tls-listening-port=5349
+      - --min-port=49160
+      - --max-port=49260
+      - --realm=${TURN_DOMAIN}
+      - --use-auth-secret
+      - --static-auth-secret=${TURN_SECRET}
+      - --cert=/certs/turn.crt
+      - --pkey=/certs/turn.key
+      - --fingerprint
+      - --no-multicast-peers
+      - --no-software-attribute
+      - --stale-nonce=600
+      - --user-quota=12
+      - --total-quota=1200
+      # never relay into private / internal networks (docker, tailscale, localhost)
+      - --denied-peer-ip=0.0.0.0-0.255.255.255
+      - --denied-peer-ip=10.0.0.0-10.255.255.255
+      - --denied-peer-ip=100.64.0.0-100.127.255.255
+      - --denied-peer-ip=127.0.0.0-127.255.255.255
+      - --denied-peer-ip=169.254.0.0-169.254.255.255
+      - --denied-peer-ip=172.16.0.0-172.31.255.255
+      - --denied-peer-ip=192.168.0.0-192.168.255.255
+      - --denied-peer-ip=224.0.0.0-255.255.255.255
+
+  # POPSPACE_DATA=/srv/apps/popspace-data keeps the data on a host directory
+  # (e.g. a separate disk) instead of the named Docker volume.
+  popspace:
+    volumes: !override
+      - ${POPSPACE_DATA:-popspace-data}:/data

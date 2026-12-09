@@ -1,4 +1,8 @@
-FROM node:24.22.1
+# Two stages: "build" has the full toolchain and produces the app; the
+# runtime image gets a slim base with only the built app and its packages
+# (no yarn download cache, .git, compilers or build caches).
+
+FROM node:24.22.1 AS build
 
 WORKDIR /usr/src/app
 
@@ -13,10 +17,8 @@ COPY file-upload/package.json ./file-upload/package.json
 
 ENV PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true
 ENV CYPRESS_INSTALL_BINARY=0
-RUN yarn install --frozen-lockfile
-# install pm2 to run server processes
-RUN npm install -g pm2@6.0.14
-RUN pm2 install pm2-graceful-intercom@1.0.1
+# clean yarn's download cache in the same layer, it would add ~3GB
+RUN yarn install --frozen-lockfile && yarn cache clean
 
 COPY noodle ./noodle
 COPY hermes ./hermes
@@ -43,14 +45,25 @@ COPY run.sh ./run.sh
 # checkouts made on Windows may have CRLF line endings
 RUN sed -i 's/\r$//' run.sh
 
-# just in case
-RUN rm .env || true
-RUN rm ./noodle/.env || true
-RUN rm ./hermes/.env || true
-RUN rm ./noodle-api/.env || true
-RUN rm ./noodle-shared/.env || true
-RUN rm ./unicorn/.env || true
-RUN rm ./file-upload/.env || true
+# drop what only the build needs; .env files never belong in the image
+RUN rm -rf .git noodle/node_modules/.cache unicorn/.next/cache \
+  && find . -name .env -not -path '*/node_modules/*' -delete
+
+
+FROM node:24.22.1-slim
+
+# prisma's engines need openssl; ca-certificates for outgoing https
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends openssl ca-certificates \
+  && rm -rf /var/lib/apt/lists/*
+
+# pm2 runs the four server processes
+RUN npm install -g pm2@6.0.14 && npm cache clean --force \
+  && pm2 install pm2-graceful-intercom@1.0.1 \
+  && rm -rf /root/.npm /root/.pm2/logs/*
+
+WORKDIR /usr/src/app
+COPY --from=build /usr/src/app ./
 
 ENV NODE_ENV production
 ENV NODE_OPTIONS='--max-http-header-size=100000'
